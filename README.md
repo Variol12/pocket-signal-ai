@@ -1,32 +1,25 @@
 # Pocket Signal AI
 
-A simple personal market-analysis dashboard. No account or registration is required. The app does not place trades.
+A personal signal dashboard for one instrument: **Pocket Option EUR/USD OTC**. No account, registration, broker login, or automatic trading is required.
 
-## Supported pairs
-- EUR/USD
-- GBP/USD
+## Instrument and timeframes
+- Pocket Option EUR/USD OTC only
+- 1 minute, 5 minutes, and 15 minutes
 
-Timeframes: 1 minute, 5 minutes, and 15 minutes.
+## Output
+The dashboard displays only **UP** or **DOWN**. It does not display market prices, scores, percentages, or indicator explanations. The direction is calculated from completed candles using EMA trend, MACD momentum, RSI, and candle confirmation. If the data is stale or unavailable, the app does not invent a signal.
 
-## Signal rules
-The dashboard uses EMA 9/21 trend, RSI(14), MACD momentum, and the latest candle. CALL/PUT require at least 70/100 setup strength, a directional indicator gap, and trend/MACD agreement. Otherwise the result is WAIT.
+## Market data
+Candles are requested for the Pocket Option-specific symbol `po.EURUSD_otc` through OTCFeed, an independent third-party read-only data provider. Pocket Option does not publish an official developer API. OTCFeed's no-key evaluation access is rate-limited and limited to recent data; an API key may be needed if its free evaluation allowance is exceeded. The provider is not affiliated with Pocket Option.
 
-The score measures indicator agreement only. It is not a win rate, probability, or guarantee.
-
-## Market data and risk
-Market candles are sourced from Yahoo Finance external FX data. They are not Pocket Option OTC quotes, can be delayed, and may differ from broker prices. Do not use these signals for OTC instruments. Verify prices independently before making any decision.
-
-No automatic trading, broker login, or registration is implemented.
+## Risk and limitations
+Signals are not guarantees and are not a prediction of winning probability. Verify the instrument and direction on the Pocket Option chart before making any decision. No trades are placed.
 
 ## Cloudflare
-Worker: `pocket-signal-ai`
-D1 database: `pocket-signal-db`, binding `DB`
-Dashboard is served directly by the Worker. Signal history is stored in D1.
+- Worker: `pocket-signal-ai`
+- D1 database: `pocket-signal-db`, binding `DB`
+- Dashboard served directly by the Worker
 
 ## API
 - `GET /api/health`
-- `GET /api/analyze?symbol=EUR/USD&interval=5min`
-- `GET /api/signals`
-- `POST /api/signals`
-
-Telegram is not required for the app to work. This simple personal version does not require Telegram setup.
+- `GET /api/analyze?interval=1min` (also `5min`, `15min`)
