@@ -1,29 +1,41 @@
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const VALID_INTERVALS=new Set(["1min","5min","15min"]);
 const PO_SYMBOL="po.EURUSD_otc";
-async function getPocketOptionCandles(interval,apiKey){
- if(!apiKey)throw new Error("Connect the OTCCharts API key first: add OTCHARTS_API_KEY in Cloudflare Worker Settings → Variables and Secrets.");
- const seconds=interval==="1min"?60:interval==="5min"?300:900;
- const url=new URL("https://otcharts.com/v1/candles");
- url.searchParams.set("venue","otc");url.searchParams.set("symbol","EURUSD_otc");url.searchParams.set("tf",String(seconds));url.searchParams.set("limit","180");
- const response=await fetch(url,{headers:{"accept":"application/json","authorization":"Bearer "+apiKey},cf:{cacheTtl:0,cacheEverything:false}});
- if(response.status===401||response.status===403)throw new Error("OTCharts rejected the API key or the free plan does not have Pocket Option OTC access. Check the key and enabled data book.");
- if(response.status===429)throw new Error("OTCharts request allowance reached. Wait for the quota to reset.");
- if(!response.ok)throw new Error("OTCharts candle request failed (HTTP "+response.status+").");
+async function getPocketOptionSymbols(apiKey){
+ if(!apiKey)throw new Error("Add the OTCFeed API key in Cloudflare Worker Settings → Variables and Secrets as OTCFEED_API_KEY.");
+ const response=await fetch("https://otcfeed.com/v1/symbols",{headers:{"accept":"application/json","authorization":"Bearer "+apiKey},cf:{cacheTtl:0,cacheEverything:false}});
+ if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
+ if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
+ if(!response.ok)throw new Error("OTCFeed symbols request failed (HTTP "+response.status+").");
  const payload=await response.json();
- if(!Array.isArray(payload.candles))throw new Error(payload.error||"OTCharts did not return Pocket Option EUR/USD OTC candles.");
- if(payload.symbol!=="EURUSD_otc")throw new Error("The data provider returned a different instrument. No signal generated.");
- if(payload.gaps&&payload.gaps.missingBars>0)throw new Error("Pocket Option OTC feed has missing candles. No signal generated until the candle sequence is complete.");
- const rows=payload.candles.filter(c=>[c.open,c.high,c.low,c.close,c.time].every(v=>Number.isFinite(Number(v)))).map(c=>({time:Number(c.time)-7200,open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)}));
- if(rows.length<40)throw new Error("OTCharts returned only "+rows.length+" candles. At least 40 completed candles are required.");
- for(let i=1;i<rows.length;i++){if(rows[i].time-rows[i-1].time!==seconds)throw new Error("Pocket Option OTC candles contain a time gap. No signal generated.");}
+ if(!Array.isArray(payload.symbols))throw new Error("OTCFeed did not return its symbol list.");
+ return payload.symbols.filter(s=>s.broker==="pocketoption"&&typeof s.symbol==="string"&&s.symbol.startsWith("po.")&&s.live!==false).map(s=>({symbol:s.symbol,name:s.name||s.symbol.replace(/^po\./,""),live:s.live!==false}));
+}
+async function getPocketOptionCandles(interval,symbol,apiKey){
+ const symbols=await getPocketOptionSymbols(apiKey);
+ const selected=symbols.find(s=>s.symbol===symbol);
+ if(!selected)throw new Error("That pair is not currently available in OTCFeed's Pocket Option catalogue. Choose an available Pocket Option OTC pair.");
+ const seconds=interval==="1min"?60:interval==="5min"?300:900;
+ const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
+ const url=new URL("https://otcfeed.com/v1/candles");
+ url.searchParams.set("symbol",symbol);url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
+ const response=await fetch(url,{headers:{"accept":"application/json","authorization":"Bearer "+apiKey},cf:{cacheTtl:0,cacheEverything:false}});
+ if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
+ if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
+ if(!response.ok)throw new Error("OTCFeed candle request failed (HTTP "+response.status+").");
+ const payload=await response.json();
+ if(!Array.isArray(payload.candles))throw new Error(payload.error||"OTCFeed did not return candles for this pair.");
+ if(payload.symbol!==symbol)throw new Error("The feed returned a different pair. No signal generated.");
+ const rows=payload.candles.filter(c=>c.complete===true&&[c.open,c.high,c.low,c.close,c.time].every(v=>Number.isFinite(Number(v)))).map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})).sort((x,y)=>x.time-y.time);
+ if(rows.length<40)throw new Error("Not enough completed Pocket Option candles yet. At least 40 are required; no signal generated.");
+ for(let i=1;i<rows.length;i++){if(rows[i].time-rows[i-1].time!==seconds)throw new Error("Pocket Option candles contain a missing interval. No signal generated until the feed is complete.");}
  const last=rows[rows.length-1],age=Date.now()/1000-(last.time+seconds);
- if(age>seconds*2.5||age< -seconds)throw new Error("Pocket Option EUR/USD OTC data is delayed or has an invalid timestamp. No signal generated.");
- return rows;
+ if(age>seconds*2.5||age< -seconds)throw new Error("Pocket Option candle data is delayed or has an invalid timestamp. No signal generated.");
+ return {candles:rows,name:selected.name};
 }
 function ema(values,period){const k=2/(period+1);let value=values[0];return values.map((x,i)=>{value=i===0?x:x*k+value*(1-k);return value;});}
 function rsi(values,period=14){let gain=0,loss=0;for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gain+=Math.max(0,d);loss+=Math.max(0,-d);}let avgGain=gain/period,avgLoss=loss/period;for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(0,d))/period;avgLoss=(avgLoss*(period-1)+Math.max(0,-d))/period;}return avgLoss===0?100:100-100/(1+avgGain/avgLoss);}
-function makeSignal(candles){
+function makeSignal(candles,symbolName){
  const closes=candles.map(c=>c.close),e9=ema(closes,9),e21=ema(closes,21),e12=ema(closes,12),e26=ema(closes,26);
  const macd=e12.map((v,i)=>v-e26[i]),signal=ema(macd,9),hist=macd.map((v,i)=>v-signal[i]),last=candles.at(-1),prev=candles.at(-2),rv=rsi(closes);
  let up=0,down=0;
@@ -33,7 +45,7 @@ function makeSignal(candles){
  if(rv>=52&&rv<70)up++;else if(rv<=48&&rv>30)down++;
  if(last.close>last.open&&last.close>prev.close)up++;else if(last.close<last.open&&last.close<prev.close)down++;
  const action=up>=down?"UP":"DOWN";
- return {action,interval:null,symbol:"EUR/USD OTC",source:"Pocket Option EUR/USD OTC candles via OTCharts",candleTime:new Date(last.time*1000).toISOString(),generatedAt:new Date().toISOString()};
+ return {action,interval:null,symbol:symbolName,source:"Pocket Option OTC candles via OTCFeed",candleTime:new Date(last.time*1000).toISOString(),generatedAt:new Date().toISOString()};
 }
 const INDEX="<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"theme-color\" content=\"#080d18\"><title>Pocket Signal AI</title><link rel=\"stylesheet\" href=\"/styles.css\"></head>\n<body><div class=\"shell\"><header><div class=\"brand\"><div class=\"logo\">PS</div><div><b>POCKET SIGNAL <span>AI</span></b><small>POCKET OPTION OTC SIGNALS</small></div></div><div class=\"status\"><i id=\"statusDot\"></i><span id=\"statusText\">Connecting…</span></div></header>\n<main><section class=\"intro\"><p class=\"eyebrow\">LIVE INSTRUMENT</p><h1>EUR/USD <em>OTC</em></h1><p class=\"muted\">Pocket Option-specific market data</p></section>\n<section class=\"panel controls\"><div class=\"field\"><label>TIMEFRAME</label><select id=\"interval\"><option value=\"1min\">1 minute</option><option value=\"5min\" selected>5 minutes</option><option value=\"15min\">15 minutes</option></select></div><button id=\"analyze\">GET SIGNAL</button></section>\n<section class=\"panel result\"><div class=\"result-top\"><div><p class=\"eyebrow\">YOUR SIGNAL</p><h2>EUR/USD OTC</h2></div><span class=\"tag\" id=\"signalTag\">READY</span></div><div class=\"signal-main\"><div class=\"signal-word\" id=\"signalWord\">—</div><p class=\"muted\" id=\"signalSub\">Tap Get Signal to analyze Pocket Option OTC candles.</p></div><p class=\"timestamp\" id=\"timestamp\">No signal yet</p></section>\n<section class=\"warning\"><b>Data source</b><p>Uses a third-party read-only feed that identifies Pocket Option OTC candles. Pocket Option does not publish an official developer API. This app does not access your Pocket Option account or place trades. Signals are not guarantees; verify the direction and expiry on your own chart.</p></section></main>\n<footer>EUR/USD OTC · SIGNALS ONLY · NO AUTO-TRADING</footer></div><script src=\"/app.js\"></script></body></html>";
 const STYLES=":root{color-scheme:dark;--bg:#080d18;--panel:#101a2b;--line:#22314a;--text:#eef4ff;--muted:#91a1ba;--green:#35d6a0;--red:#ff647c;--blue:#7fa7ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#1c3155 0,transparent 40%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif}.shell{max-width:700px;margin:auto;padding:22px 18px}header,.brand,.status,.result-top,footer{display:flex;align-items:center;justify-content:space-between}header{padding:8px 0 22px;border-bottom:1px solid var(--line)}.brand{justify-content:flex-start;gap:11px}.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#70a1ff,#3456d7);display:grid;place-items:center;font-weight:900}.brand b{font-size:13px;letter-spacing:1.2px}.brand b span{color:#79a4ff}.brand small,.eyebrow,.field label{display:block;color:var(--muted);font-size:10px;letter-spacing:1.3px;margin-top:4px}.status{gap:7px;color:var(--muted);font-size:11px}.status i{width:8px;height:8px;border-radius:50%;background:#e9bd68}main{padding-top:32px}.intro{margin-bottom:24px}.eyebrow{color:var(--blue);font-weight:800}.intro h1{font-size:clamp(34px,8vw,52px);line-height:1.05;margin:9px 0}.intro h1 em{font-style:normal;color:#81a8ff}.muted{color:var(--muted);font-size:13px}.panel{background:linear-gradient(145deg,rgba(18,30,49,.97),rgba(12,20,34,.97));border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:16px}.controls{display:flex;align-items:end;gap:14px}.field{flex:1}.field label{margin:0 0 8px}select{width:100%;padding:14px;border:1px solid #30415e;border-radius:10px;background:#0b1423;color:var(--text);font-size:14px}button{min-height:47px;border:0;border-radius:10px;background:#5b85f5;color:white;font-weight:850;padding:13px 22px;cursor:pointer;font-size:12px}button:disabled{opacity:.5;cursor:wait}.result{margin-top:18px}.result-top h2{margin:6px 0 0;font-size:18px}.tag{border:1px solid var(--line);border-radius:30px;padding:8px 11px;font-size:10px;color:#9eb8ef;white-space:nowrap}.signal-main{padding:30px 0 22px;border-bottom:1px solid var(--line);text-align:center}.signal-word{font-size:clamp(68px,18vw,110px);font-weight:950;letter-spacing:-4px;line-height:1.1}.signal-word.up{color:var(--green)}.signal-word.down{color:var(--red)}.signal-main .muted{margin:10px 0 0;font-size:14px}.timestamp{font-size:11px;color:var(--muted);margin:15px 0 0}.warning{border:1px solid #66532d;background:#2a2316;border-radius:12px;padding:15px;color:#e8d7ad;font-size:11px;line-height:1.6}.warning p{margin:7px 0 0}footer{justify-content:center;color:#63748e;font-size:9px;letter-spacing:1.2px;padding:18px}@media(max-width:520px){.shell{padding:15px 12px}.panel{padding:16px}.controls{display:grid;grid-template-columns:1fr}.controls button{width:100%}.status{font-size:10px}}";
@@ -42,12 +54,15 @@ export default {async fetch(request,env){
  const url=new URL(request.url);
  if(request.method==="OPTIONS")return new Response(null,{headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,OPTIONS","access-control-allow-headers":"content-type"}});
  try{
-  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,provider:"OTCharts",providerConfigured:!!env.OTCHARTS_API_KEY,marketDataSource:"Pocket Option EUR/USD OTC candles via third-party OTCharts API",symbol:"EURUSD_otc",registrationRequired:false});
+  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,provider:"OTCFeed",providerConfigured:!!env.OTCFEED_API_KEY,marketDataSource:"Pocket Option OTC candles via third-party OTCFeed API",registrationRequired:false});
+  if(url.pathname==="/api/symbols"&&request.method==="GET"){const symbols=await getPocketOptionSymbols(env.OTCFEED_API_KEY);return json({ok:true,symbols});}
   if(url.pathname==="/api/analyze"&&request.method==="GET"){
    const interval=url.searchParams.get("interval")||"1min";
+   const symbol=url.searchParams.get("symbol")||"";
    if(!VALID_INTERVALS.has(interval))return json({error:"Choose 1, 5, or 15 minutes."},400);
-   const candles=await getPocketOptionCandles(interval,env.OTCHARTS_API_KEY),result=makeSignal(candles);
-   return json({...result,interval});
+   if(!symbol)return json({error:"Choose a Pocket Option OTC pair first."},400);
+   const market=await getPocketOptionCandles(interval,symbol,env.OTCFEED_API_KEY),result=makeSignal(market.candles,market.name);
+   return json({...result,interval,symbol});
   }
   if(url.pathname==="/styles.css")return new Response(STYLES,{headers:{"content-type":"text/css; charset=utf-8"}});
   if(url.pathname==="/app.js")return new Response(APP,{headers:{"content-type":"application/javascript; charset=utf-8"}});
