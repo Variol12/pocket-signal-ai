@@ -17,7 +17,7 @@ async function getPocketOptionSymbols(apiKey){
  if(!response.ok)throw new Error("OTCFeed symbols request failed (HTTP "+response.status+").");
  const payload=await response.json();
  if(!Array.isArray(payload.symbols))throw new Error("OTCFeed did not return its symbol list.");
- return payload.symbols.filter(s=>s.broker==="pocketoption"&&typeof s.symbol==="string"&&s.symbol.startsWith("po.")&&s.live!==false).map(s=>({symbol:s.symbol,name:s.name||s.symbol.replace(/^po\./,""),live:s.live!==false}));
+ return payload.symbols.filter(s=>s.broker==="pocketoption"&&typeof s.symbol==="string"&&s.symbol.length>0).map(s=>({symbol:s.symbol,name:s.name||s.symbol.replace(/^po\./,""),live:s.live!==false}));
 }
 async function getPocketOptionCandles(interval,symbol,apiKey){
  const symbols=await getPocketOptionSymbols(apiKey);
