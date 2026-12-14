@@ -27,7 +27,7 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
  const url=new URL("https://otcfeed.com/v1/candles");
  // OTCFeed identifies Pocket Option pairs with po. in /v1/symbols, but the candles endpoint uses the bare instrument code. The catalogue check above preserves broker identity before this conversion.
- url.searchParams.set("symbol",symbol.replace(/^po\./,""));url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
+ url.searchParams.set("symbol",symbol);url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
  const response=await otcRequest(url,apiKey);
  if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
  if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
