@@ -1,9 +1,17 @@
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const VALID_INTERVALS=new Set(["1min","5min","15min"]);
 const PO_SYMBOL="po.EURUSD_otc";
+async function otcRequest(url,apiKey){
+ const headers={"accept":"application/json"};
+ if(apiKey)headers.authorization="Bearer "+apiKey;
+ let response=await fetch(url,{headers,cf:{cacheTtl:0,cacheEverything:false}});
+ if(response.status===401&&apiKey){
+  response=await fetch(url,{headers:{"accept":"application/json"},cf:{cacheTtl:0,cacheEverything:false}});
+ }
+ return response;
+}
 async function getPocketOptionSymbols(apiKey){
- if(!apiKey)throw new Error("Add the OTCFeed API key in Cloudflare Worker Settings → Variables and Secrets as OTCFEED_API_KEY.");
- const response=await fetch("https://otcfeed.com/v1/symbols",{headers:{"accept":"application/json","authorization":"Bearer "+apiKey},cf:{cacheTtl:0,cacheEverything:false}});
+ const response=await otcRequest("https://otcfeed.com/v1/symbols",apiKey);
  if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
  if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
  if(!response.ok)throw new Error("OTCFeed symbols request failed (HTTP "+response.status+").");
@@ -19,7 +27,7 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
  const url=new URL("https://otcfeed.com/v1/candles");
  url.searchParams.set("symbol",symbol);url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
- const response=await fetch(url,{headers:{"accept":"application/json","authorization":"Bearer "+apiKey},cf:{cacheTtl:0,cacheEverything:false}});
+ const response=await otcRequest(url,apiKey);
  if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
  if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
  if(!response.ok)throw new Error("OTCFeed candle request failed (HTTP "+response.status+").");
@@ -54,7 +62,7 @@ export default {async fetch(request,env){
  const url=new URL(request.url);
  if(request.method==="OPTIONS")return new Response(null,{headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,OPTIONS","access-control-allow-headers":"content-type"}});
  try{
-  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,provider:"OTCFeed",providerConfigured:!!env.OTCFEED_API_KEY,marketDataSource:"Pocket Option OTC candles via third-party OTCFeed API",registrationRequired:false});
+  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,provider:"OTCFeed",providerConfigured:true,apiKeyRequired:false,marketDataSource:"Pocket Option OTC candles via third-party OTCFeed API",registrationRequired:false});
   if(url.pathname==="/api/symbols"&&request.method==="GET"){const symbols=await getPocketOptionSymbols(env.OTCFEED_API_KEY);return json({ok:true,symbols});}
   if(url.pathname==="/api/analyze"&&request.method==="GET"){
    const interval=url.searchParams.get("interval")||"1min";
