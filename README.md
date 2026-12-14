@@ -1,41 +1,32 @@
 # Pocket Signal AI
 
-A mobile-first, signals-only market analysis dashboard for manual trading decisions. It never places trades.
+A simple personal market-analysis dashboard. No account or registration is required. The app does not place trades.
 
-## Supported markets
+## Supported pairs
 - EUR/USD
 - GBP/USD
 
-The app intentionally restricts analysis to these two pairs in both the interface and API. Timeframes: 1m, 5m, and 15m.
+Timeframes: 1 minute, 5 minutes, and 15 minutes.
 
-## Included
-- Responsive dark dashboard.
-- Yahoo Finance external FX candle feed.
-- EMA 9 / EMA 21 trend, RSI(14), and candle-momentum confluence.
-- CALL / PUT / WAIT suggestions with explanations.
-- 0–100 confluence score and D1 signal history.
-- Optional Telegram notifications (requires bot token and chat ID).
-- Health endpoint: /api/health.
+## Signal rules
+The dashboard uses EMA 9/21 trend, RSI(14), MACD momentum, and the latest candle. CALL/PUT require at least 70/100 setup strength, a directional indicator gap, and trend/MACD agreement. Otherwise the result is WAIT.
 
-## Important limitations
-- The confluence score measures indicator agreement; it is **not** a win probability.
-- Signals are informational, not financial advice, and do not guarantee profits.
-- Yahoo Finance external FX candles are not Pocket Option OTC prices. Do not use these signals for OTC instruments.
-- Market feeds can be delayed, unavailable, or differ from broker prices. Verify quotes independently.
-- No automatic trading, account login, or trade execution is implemented.
+The score measures indicator agreement only. It is not a win rate, probability, or guarantee.
 
-## Cloudflare deployment
-The Worker is deployed as `pocket-signal-ai` on the `smg81506.workers.dev` subdomain. It uses the D1 database `pocket-signal-db`, bound as `DB`. The Worker serves the dashboard, CSS, and browser JavaScript from its module.
+## Market data and risk
+Market candles are sourced from Yahoo Finance external FX data. They are not Pocket Option OTC quotes, can be delayed, and may differ from broker prices. Do not use these signals for OTC instruments. Verify prices independently before making any decision.
 
-## Local development
-`npm install`
-`npm run dev`
+No automatic trading, broker login, or registration is implemented.
 
-The Worker API includes:
+## Cloudflare
+Worker: `pocket-signal-ai`
+D1 database: `pocket-signal-db`, binding `DB`
+Dashboard is served directly by the Worker. Signal history is stored in D1.
+
+## API
 - `GET /api/health`
 - `GET /api/analyze?symbol=EUR/USD&interval=5min`
 - `GET /api/signals`
 - `POST /api/signals`
-- `POST /api/telegram/send`
 
-Only EUR/USD and GBP/USD are accepted by the analysis endpoint.
+Telegram is not required for the app to work. This simple personal version does not require Telegram setup.
