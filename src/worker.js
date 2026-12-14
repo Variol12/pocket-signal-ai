@@ -106,7 +106,7 @@ async function runSignal(){const pair=el("pair").value;if(!pair)return;const but
 el("go").addEventListener("click",runSignal);
 el("venue").addEventListener("change",()=>loadPairs().then(()=>runSignal()).catch(e=>{status(false,"Feed unavailable");el("message").textContent=e.message;el("tag").textContent="OFFLINE";}));
 loadPairs().then(()=>runSignal()).catch(e=>{status(false,"Feed unavailable");el("pairTitle").textContent="Markets unavailable";el("message").textContent=e.message;el("tag").textContent="OFFLINE";});
-setInterval(()=>{if(document.visibilityState==="visible"&&el("pair").value)runSignal();},60000);`;
+setInterval(()=>{if(document.visibilityState==="visible"&&el("pair").value&&el("venue").value!=="quotex")runSignal();},60000);`;
 export default {async fetch(request,env){
   const url=new URL(request.url);
   if(url.pathname==="/api/health")return json({ok:true,service:"Pocket Signal AI",provider:"biquote",apiKeyRequired:false,databaseBindingPresent:!!env.DB});
