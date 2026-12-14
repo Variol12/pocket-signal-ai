@@ -1,31 +1,28 @@
 # Pocket Signal AI
 
-A personal signal dashboard for Pocket Option OTC pairs. It uses OTCFeed's read-only market-data API. It does not connect to your Pocket Option account, read your account session, or place trades.
+A personal UP/DOWN signal dashboard using independent live forex and CFD market data from biquote. It no longer uses OTCFeed and does not require an API key.
 
 ## What it does
-- Loads the current Pocket Option OTC pair catalogue from OTCFeed.
-- Lets you select the same OTC pair you are viewing on Pocket Option.
-- Supports 1-minute, 5-minute, and 15-minute candles.
-- Displays only **UP** or **DOWN** when enough fresh, completed candles are available.
-- Refuses to generate a signal when candles are incomplete, stale, missing, or for a different symbol.
+- Loads currently quoted currency and commodity symbols from biquote.
+- Lets you select a market pair and a 1-minute, 5-minute, or 15-minute timeframe.
+- Retrieves completed OHLC candles and checks that the latest candle is fresh.
+- Calculates EMA, MACD, and RSI conditions and returns UP or DOWN.
+- Loads a signal automatically when the dashboard opens and refreshes it every 60 seconds while the page is visible.
+- Refuses to generate a signal when the data is stale or fewer than 40 consecutive completed candles are available.
 
-The pair must be selected in this dashboard to match the pair you have open in Pocket Option. It cannot automatically read the selection inside your broker account.
+## Important market-data limitation
+This feed is independent forex/CFD market data. It is NOT Pocket Option's private chart feed and does NOT reproduce Pocket Option OTC prices. Regular EUR/USD data can differ from Pocket Option EUR/USD OTC. The app cannot read the selected pair inside a Pocket Option account, access its private browser session, or place trades.
 
-## OTCFeed setup
-The Worker can use OTCFeed's no-key evaluation access automatically. The documented limits are the latest 3 days of data and 60 requests per minute per IP. If an `OTCFEED_API_KEY` secret is already configured in Cloudflare, the Worker tries it first and falls back to the no-key route if the key is rejected.
+Use the same regular-market instrument in Pocket Option when available, and verify that the broker's price action matches before relying on a signal. OTC instruments are not supported by this source.
 
-Never paste API keys into the website, GitHub files, or a public message.
-
-The symbols endpoint identifies Pocket Option instruments separately (symbols beginning with `po.`). The Worker verifies the broker in that catalogue, then removes `po.` only when calling `/v1/candles`, whose request format uses the bare instrument code. It rejects candle responses explicitly marked as another broker. Check OTCFeed's current limits and service status before relying on it.
+## Data provider
+- API: https://biquote.io/docs/
+- No API key or signup required for documented read endpoints.
+- Symbols: `GET https://biquote.io/api/active`
+- Candles: `GET https://biquote.io/api/{symbol}/ohlc?interval=1m&limit=180`
 
 ## Cloudflare
 - Worker: `pocket-signal-ai`
-- Secret: `OTCFEED_API_KEY`
-- D1 database: `pocket-signal-db`, binding `DB`
+- D1 binding: `DB` (retained; signal calculation does not require database writes)
 
-## API
-- `GET /api/health`
-- `GET /api/symbols`
-- `GET /api/analyze?symbol=po.EURUSD_otc&interval=1min` (also `5min`, `15min`)
-
-OTCFeed is independent and not affiliated with Pocket Option. OTC prices are broker-specific and may differ from other feeds. Signals are not guarantees or financial advice.
+Signals are technical indicators, not guarantees or financial advice. Never assume a signal will win.
