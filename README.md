@@ -1,28 +1,31 @@
 # Pocket Signal AI
 
-A personal UP/DOWN signal dashboard using independent live forex and CFD market data from biquote. It no longer uses OTCFeed and does not require an API key.
+A minimal UP/DOWN signal dashboard deployed on Cloudflare Workers.
 
-## What it does
-- Loads currently quoted currency and commodity symbols from biquote.
-- Lets you select a market pair and a 1-minute, 5-minute, or 15-minute timeframe.
-- Retrieves completed OHLC candles and checks that the latest candle is fresh.
-- Calculates EMA, MACD, and RSI conditions and returns UP or DOWN.
-- Loads a signal automatically when the dashboard opens and refreshes it every 60 seconds while the page is visible.
-- Refuses to generate a signal when the data is stale or fewer than 40 consecutive completed candles are available.
+## Current build
+- Clean single-file Worker implementation in `src/worker.js`.
+- No OTCFeed integration and no user API key or account setup.
+- Loads available forex and commodity instruments from biquote's public read API.
+- Supports 1-minute, 5-minute and 15-minute completed candles.
+- Uses EMA, MACD histogram, RSI and candle momentum to choose UP or DOWN.
+- Rejects stale data and insufficient candle history instead of fabricating a signal.
+- Loads a signal on page open and refreshes every 60 seconds while the page remains visible.
+- Mobile-first interface; no trading or broker login automation.
 
-## Important market-data limitation
-This feed is independent forex/CFD market data. It is NOT Pocket Option's private chart feed and does NOT reproduce Pocket Option OTC prices. Regular EUR/USD data can differ from Pocket Option EUR/USD OTC. The app cannot read the selected pair inside a Pocket Option account, access its private browser session, or place trades.
+## API routes
+- `GET /api/health` — Worker health and configuration.
+- `GET /api/symbols` — currently available forex/commodity instruments.
+- `GET /api/analyze?symbol=EURUSD&interval=5min` — UP/DOWN signal.
+- `GET /` — dashboard.
 
-Use the same regular-market instrument in Pocket Option when available, and verify that the broker's price action matches before relying on a signal. OTC instruments are not supported by this source.
+## Market-data source and limitations
+Read-only public data source: [biquote API documentation](https://biquote.io/docs/). Its documented read endpoints require no API key:
+- `GET https://biquote.io/api/active`
+- `GET https://biquote.io/api/{symbol}/ohlc?interval=1m&limit=180`
 
-## Data provider
-- API: https://biquote.io/docs/
-- No API key or signup required for documented read endpoints.
-- Symbols: `GET https://biquote.io/api/active`
-- Candles: `GET https://biquote.io/api/{symbol}/ohlc?interval=1m&limit=180`
+**This is not Pocket Option's private chart feed and does not provide Pocket Option OTC candles.** It uses independent forex/CFD market data, which can differ from broker prices. The app cannot read a selected pair from a Pocket Option session or place trades. A signal is a technical indicator, not a guarantee of outcome.
 
 ## Cloudflare
 - Worker: `pocket-signal-ai`
-- D1 binding: `DB` (retained; signal calculation does not require database writes)
-
-Signals are technical indicators, not guarantees or financial advice. Never assume a signal will win.
+- D1 binding: `DB` (existing database preserved; the signal engine does not write to it).
+- No paid market-data API key configured or required by this build.
