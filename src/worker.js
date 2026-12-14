@@ -35,7 +35,7 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  const payload=await response.json();
  if(!Array.isArray(payload.candles))throw new Error(payload.error||"OTCFeed did not return candles for this pair.");
  const returnedSymbol=String(payload.symbol||"");
- const expectedSymbol=symbol.replace(/^po\\./,"");
+ const expectedSymbol=symbol.startsWith("po.")?symbol.slice(3):symbol;
  if(returnedSymbol&&returnedSymbol!==expectedSymbol&&returnedSymbol!==symbol.replace(/^po\./,""))throw new Error("OTCFeed returned "+returnedSymbol+" instead of the selected Pocket Option pair "+symbol+".");
  if(payload.broker&&payload.broker!=="pocketoption")throw new Error("OTCFeed returned data from "+payload.broker+" instead of Pocket Option. No signal generated.");
  const rows=payload.candles.filter(c=>c.complete===true&&[c.open,c.high,c.low,c.close,c.time].every(v=>Number.isFinite(Number(v)))).map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})).sort((x,y)=>x.time-y.time);
