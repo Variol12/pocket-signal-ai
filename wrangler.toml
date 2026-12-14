@@ -9,5 +9,5 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "pocket-signal-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "b8a417ee-4605-4992-8912-a6679d985f80"
 migrations_dir = "migrations"
