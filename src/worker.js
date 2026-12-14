@@ -33,13 +33,16 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  if(!response.ok)throw new Error("OTCFeed candle request failed (HTTP "+response.status+").");
  const payload=await response.json();
  if(!Array.isArray(payload.candles))throw new Error(payload.error||"OTCFeed did not return candles for this pair.");
- if(payload.symbol!==symbol)throw new Error("The feed returned a different pair. No signal generated.");
+ const returnedSymbol=String(payload.symbol||"");
+ const expectedSymbol=symbol.replace(/^po\\./,"");
+ if(returnedSymbol&&returnedSymbol!==symbol&&returnedSymbol!==expectedSymbol)throw new Error("OTCFeed returned "+returnedSymbol+" instead of the selected Pocket Option pair "+symbol+".");
  const rows=payload.candles.filter(c=>c.complete===true&&[c.open,c.high,c.low,c.close,c.time].every(v=>Number.isFinite(Number(v)))).map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})).sort((x,y)=>x.time-y.time);
- if(rows.length<40)throw new Error("Not enough completed Pocket Option candles yet. At least 40 are required; no signal generated.");
- for(let i=1;i<rows.length;i++){if(rows[i].time-rows[i-1].time!==seconds)throw new Error("Pocket Option candles contain a missing interval. No signal generated until the feed is complete.");}
- const last=rows[rows.length-1],age=Date.now()/1000-(last.time+seconds);
- if(age>seconds*2.5||age< -seconds)throw new Error("Pocket Option candle data is delayed or has an invalid timestamp. No signal generated.");
- return {candles:rows,name:selected.name};
+ const unique=rows.filter((c,i)=>i===0||c.time!==rows[i-1].time);
+ const latestBlock=[];for(let i=unique.length-1;i>=0;i--){if(latestBlock.length&&unique[i+1].time-unique[i].time!==seconds)break;latestBlock.unshift(unique[i]);}
+ if(latestBlock.length<40)throw new Error("Only "+latestBlock.length+" recent consecutive completed candles are available for "+selected.name+". At least 40 are required. Try another active pair or timeframe.");
+ const last=latestBlock[latestBlock.length-1],age=Date.now()/1000-(last.time+seconds);
+ if(age>seconds*2.5||age< -seconds)throw new Error("The newest completed candle is delayed by "+Math.round(age)+" seconds. No signal generated until fresh data arrives.");
+ return {candles:latestBlock,name:selected.name};
 }
 function ema(values,period){const k=2/(period+1);let value=values[0];return values.map((x,i)=>{value=i===0?x:x*k+value*(1-k);return value;});}
 function rsi(values,period=14){let gain=0,loss=0;for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gain+=Math.max(0,d);loss+=Math.max(0,-d);}let avgGain=gain/period,avgLoss=loss/period;for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(0,d))/period;avgLoss=(avgLoss*(period-1)+Math.max(0,-d))/period;}return avgLoss===0?100:100-100/(1+avgGain/avgLoss);}
