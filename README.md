@@ -16,7 +16,7 @@ The Worker can use OTCFeed's no-key evaluation access automatically. The documen
 
 Never paste API keys into the website, GitHub files, or a public message.
 
-The symbols endpoint identifies Pocket Option instruments separately (symbols beginning with `po.`). The Worker loads that catalogue and requests completed candles for the selected Pocket Option pair. Check OTCFeed's current limits and service status before relying on it.
+The symbols endpoint identifies Pocket Option instruments separately (symbols beginning with `po.`). The Worker verifies the broker in that catalogue, then removes `po.` only when calling `/v1/candles`, whose request format uses the bare instrument code. It rejects candle responses explicitly marked as another broker. Check OTCFeed's current limits and service status before relying on it.
 
 ## Cloudflare
 - Worker: `pocket-signal-ai`
