@@ -1,62 +1,50 @@
-const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","access-control-allow-origin":"*"}});
-const ALLOWED_SYMBOLS=new Set(["EUR/USD","GBP/USD"]);
+const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
 const VALID_INTERVALS=new Set(["1min","5min","15min"]);
-async function candles(symbol,interval){
- const ticker=symbol==="EUR/USD"?"EURUSD=X":"GBPUSD=X";
- const period=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
- const url=new URL("https://query1.finance.yahoo.com/v8/finance/chart/"+encodeURIComponent(ticker));
- url.searchParams.set("range","5d");url.searchParams.set("interval",period);
- const r=await fetch(url,{headers:{"User-Agent":"Mozilla/5.0 PocketSignalAI/1.1"}});
- if(!r.ok)throw new Error("Market feed unavailable (HTTP "+r.status+"). Try again shortly.");
- const d=await r.json(),result=d.chart?.result?.[0];
- if(!result)throw new Error(d.chart?.error?.description||"No market candles were returned.");
- const q=result.indicators?.quote?.[0];
- const values=(result.timestamp||[]).map((t,i)=>({time:new Date(t*1000).toISOString(),open:q.open[i],high:q.high[i],low:q.low[i],close:q.close[i]})).filter(x=>[x.open,x.high,x.low,x.close].every(Number.isFinite));
- if(values.length<40)throw new Error("Not enough recent candles to make a responsible analysis.");
- return values;
+const PO_SYMBOL="po.EURUSD_otc";
+async function getPocketOptionCandles(interval){
+ const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
+ const url=new URL("https://otcfeed.com/v1/candles");
+ url.searchParams.set("symbol",PO_SYMBOL);url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
+ const response=await fetch(url,{headers:{"accept":"application/json"},cf:{cacheTtl:0,cacheEverything:false}});
+ if(!response.ok)throw new Error("Pocket Option OTC data provider returned HTTP "+response.status+".");
+ const payload=await response.json();
+ if(!payload.ok||!Array.isArray(payload.candles))throw new Error(payload.error||"Pocket Option EUR/USD OTC candles are not available right now.");
+ const rows=payload.candles.filter(c=>c.complete===true&&[c.open,c.high,c.low,c.close,c.time].every(Number.isFinite));
+ if(rows.length<40)throw new Error("Not enough completed Pocket Option OTC candles are available yet.");
+ const last=rows[rows.length-1],age=(Date.now()/1000-last.time)/60,minutes=interval==="1min"?1:interval==="5min"?5:15;
+ if(age>minutes*2.5)throw new Error("Pocket Option EUR/USD OTC data is delayed or inactive. No signal was generated.");
+ return rows.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close}));
 }
-function ema(values,p){const k=2/(p+1);let v=values[0];return values.map((x,i)=>{v=i===0?x:x*k+v*(1-k);return v;});}
-function rsi(values,p=14){if(values.length<=p)return 50;let gain=0,loss=0;for(let i=1;i<=p;i++){const d=values[i]-values[i-1];gain+=Math.max(d,0);loss+=Math.max(-d,0);}let ag=gain/p,al=loss/p;for(let i=p+1;i<values.length;i++){const d=values[i]-values[i-1];ag=(ag*(p-1)+Math.max(d,0))/p;al=(al*(p-1)+Math.max(-d,0))/p;}if(al===0)return 100;return 100-100/(1+ag/al);}
-function analyze(data){
- if(data.length<40)throw new Error("Not enough candles to analyze.");
- const c=data.map(x=>x.close),e9=ema(c,9),e21=ema(c,21),e12=ema(c,12),e26=ema(c,26);
- const macd=c.map((_,i)=>e12[i]-e26[i]),signal=ema(macd,9),hist=macd.map((x,i)=>x-signal[i]);
- const last=data.at(-1),prev=data.at(-2),rv=rsi(c);
- const up=e9.at(-1)>e21.at(-1),priceUp=last.close>e9.at(-1),macdUp=hist.at(-1)>0&&hist.at(-1)>hist.at(-2);
- const rsiUp=rv>=52&&rv<=68,rsiDown=rv<=48&&rv>=32;
- const candleUp=last.close>last.open&&last.close>prev.close,candleDown=last.close<last.open&&last.close<prev.close;
- let bull=0,bear=0,reasons=[];
- if(up){bull+=25;reasons.push("Trend: EMA 9 is above EMA 21 (bullish).");}else{bear+=25;reasons.push("Trend: EMA 9 is below EMA 21 (bearish).");}
- if(priceUp){bull+=15;reasons.push("Price is above EMA 9.");}else{bear+=15;reasons.push("Price is below EMA 9.");}
- if(macdUp){bull+=25;reasons.push("MACD momentum is rising.");}else if(hist.at(-1)<0&&hist.at(-1)<hist.at(-2)){bear+=25;reasons.push("MACD momentum is falling.");}else reasons.push("MACD momentum is mixed.");
- if(rsiUp){bull+=20;reasons.push("RSI supports bullish momentum ("+rv.toFixed(1)+").");}else if(rsiDown){bear+=20;reasons.push("RSI supports bearish momentum ("+rv.toFixed(1)+").");}else reasons.push("RSI is neutral or stretched ("+rv.toFixed(1)+").");
- if(candleUp){bull+=15;reasons.push("Latest candle confirms upward movement.");}else if(candleDown){bear+=15;reasons.push("Latest candle confirms downward movement.");}else reasons.push("Latest candle has no clear confirmation.");
- const score=Math.max(bull,bear),gap=Math.abs(bull-bear);
- let action="WAIT";
- if(bull>=70&&gap>=35&&up&&macdUp)action="CALL";
- else if(bear>=70&&gap>=35&&!up&&hist.at(-1)<0&&hist.at(-1)<hist.at(-2))action="PUT";
- if(action==="WAIT")reasons.push("No trade: the setup has not met the minimum strength and agreement rules.");
- const stamp=Date.parse(last.time),age=(Date.now()-stamp)/60000;
- const maxAge=last.time.includes("T")?intervalMinutes(data,age):99999;
- if(age>maxAge){action="WAIT";reasons.push("Latest candle is delayed; waiting for fresh market data.");}
- return {action,score,scoreLabel:"Setup strength — not a win rate",price:last.close,rsi:+rv.toFixed(1),ema9:+e9.at(-1).toFixed(6),ema21:+e21.at(-1).toFixed(6),bullishPoints:bull,bearishPoints:bear,minimumScore:70,reasons,generatedAt:new Date().toISOString(),candleTime:last.time,disclaimer:"A setup-strength score measures indicator agreement. It does not estimate the probability of winning."};
+function ema(values,period){const k=2/(period+1);let value=values[0];return values.map((x,i)=>{value=i===0?x:x*k+value*(1-k);return value;});}
+function rsi(values,period=14){let gain=0,loss=0;for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gain+=Math.max(0,d);loss+=Math.max(0,-d);}let avgGain=gain/period,avgLoss=loss/period;for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(0,d))/period;avgLoss=(avgLoss*(period-1)+Math.max(0,-d))/period;}return avgLoss===0?100:100-100/(1+avgGain/avgLoss);}
+function makeSignal(candles){
+ const closes=candles.map(c=>c.close),e9=ema(closes,9),e21=ema(closes,21),e12=ema(closes,12),e26=ema(closes,26);
+ const macd=e12.map((v,i)=>v-e26[i]),signal=ema(macd,9),hist=macd.map((v,i)=>v-signal[i]),last=candles.at(-1),prev=candles.at(-2),rv=rsi(closes);
+ let up=0,down=0;
+ if(e9.at(-1)>e21.at(-1))up+=2;else down+=2;
+ if(last.close>e9.at(-1))up++;else down++;
+ if(hist.at(-1)>0&&hist.at(-1)>=hist.at(-2))up+=2;else if(hist.at(-1)<0&&hist.at(-1)<=hist.at(-2))down+=2;
+ if(rv>=52&&rv<70)up++;else if(rv<=48&&rv>30)down++;
+ if(last.close>last.open&&last.close>prev.close)up++;else if(last.close<last.open&&last.close<prev.close)down++;
+ const action=up>=down?"UP":"DOWN";
+ return {action,interval:null,symbol:"EUR/USD OTC",source:"Pocket Option-specific OTC candles via OTCFeed",candleTime:new Date(last.time*1000).toISOString(),generatedAt:new Date().toISOString()};
 }
-function intervalMinutes(data){const a=Date.parse(data.at(-1).time),b=Date.parse(data.at(-2).time);return Math.max(1,(a-b)/60000*2.5);}
+const INDEX="";
+const STYLES="";
+const APP="";
 export default {async fetch(request,env){
- const u=new URL(request.url);
- if(request.method==="OPTIONS")return new Response(null,{headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"content-type"}});
+ const url=new URL(request.url);
+ if(request.method==="OPTIONS")return new Response(null,{headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,OPTIONS","access-control-allow-headers":"content-type"}});
  try{
-  if(u.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,marketDataSource:"Yahoo Finance external FX",registrationRequired:false,supportedPairs:["EUR/USD","GBP/USD"]});
-  if(u.pathname==="/api/analyze"&&request.method==="GET"){
-   const symbol=(u.searchParams.get("symbol")||"EUR/USD").toUpperCase(),interval=u.searchParams.get("interval")||"5min";
-   if(!ALLOWED_SYMBOLS.has(symbol))return json({error:"Only EUR/USD and GBP/USD are supported."},400);
+  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,marketDataSource:"Pocket Option-specific OTC candles via OTCFeed (third-party, not official)",symbol:PO_SYMBOL,registrationRequired:false});
+  if(url.pathname==="/api/analyze"&&request.method==="GET"){
+   const interval=url.searchParams.get("interval")||"1min";
    if(!VALID_INTERVALS.has(interval))return json({error:"Choose 1, 5, or 15 minutes."},400);
-   const data=await candles(symbol,interval);return json({symbol,interval,...analyze(data)});
+   const candles=await getPocketOptionCandles(interval),result=makeSignal(candles);
+   return json({...result,interval});
   }
-  if(u.pathname==="/api/signals"&&env.DB){
-   if(request.method==="GET"){const rows=await env.DB.prepare("SELECT * FROM signals ORDER BY id DESC LIMIT 30").all();return json(rows.results||[]);}
-   if(request.method==="POST"){const b=await request.json();if(!ALLOWED_SYMBOLS.has(b.symbol)||!VALID_INTERVALS.has(b.interval)||!["CALL","PUT","WAIT"].includes(b.action))return json({error:"Invalid signal record."},400);const r=await env.DB.prepare("INSERT INTO signals(symbol,interval,action,score,price,reasons) VALUES(?,?,?,?,?,?)").bind(b.symbol,b.interval,b.action,Math.min(100,Math.max(0,Number(b.score)||0)),Number(b.price)||null,JSON.stringify(b.reasons||[])).run();return json({ok:true,id:r.meta.last_row_id},201);}
-  }
+  if(url.pathname==="/styles.css")return new Response(STYLES,{headers:{"content-type":"text/css; charset=utf-8"}});
+  if(url.pathname==="/app.js")return new Response(APP,{headers:{"content-type":"application/javascript; charset=utf-8"}});
   return new Response(INDEX,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-cache"}});
- }catch(e){return json({error:e.message||"Unexpected server error."},502);}
+ }catch(error){return json({error:error.message||"Unexpected server error."},502);}
 }};
