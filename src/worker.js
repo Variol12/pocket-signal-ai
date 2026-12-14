@@ -1,5 +1,6 @@
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","access-control-allow-origin":"*"}});
-const intervals={"1min":"1min","5min":"5min","15min":"15min"};\nconst ALLOWED_SYMBOLS=new Set(["EUR/USD","GBP/USD"]);
+const intervals={"1min":"1min","5min":"5min","15min":"15min"};
+const ALLOWED_SYMBOLS=new Set(["EUR/USD","GBP/USD"]);
 async function candles(symbol,interval,env){if(!env.TWELVEDATA_API_KEY)throw new Error("Market data is not configured. Add TWELVEDATA_API_KEY as a Worker secret.");const url=new URL("https://api.twelvedata.com/time_series");url.searchParams.set("symbol",symbol);url.searchParams.set("interval",intervals[interval]||"5min");url.searchParams.set("outputsize","120");url.searchParams.set("apikey",env.TWELVEDATA_API_KEY);const r=await fetch(url);const d=await r.json();if(!r.ok||d.status==="error"||!d.values)throw new Error(d.message||"Market data provider did not return candles.");return d.values.reverse().map(x=>({time:x.datetime,open:+x.open,high:+x.high,low:+x.low,close:+x.close,volume:+(x.volume||0)}));}
 function ema(values,period){const k=2/(period+1);let v=values[0];return values.map((x,i)=>{v=i===0?x:x*k+v*(1-k);return v;});}
 function rsi(values,p=14){if(values.length<=p)return 50;let gains=0,losses=0;for(let i=values.length-p;i<values.length;i++){const d=values[i]-values[i-1];if(d>0)gains+=d;else losses-=d;}if(!losses)return 100;const rs=(gains/p)/(losses/p);return 100-100/(1+rs);}
