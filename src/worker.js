@@ -26,7 +26,8 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  const seconds=interval==="1min"?60:interval==="5min"?300:900;
  const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
  const url=new URL("https://otcfeed.com/v1/candles");
- url.searchParams.set("symbol",symbol);url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
+ // OTCFeed identifies Pocket Option pairs with po. in /v1/symbols, but the candles endpoint uses the bare instrument code. The catalogue check above preserves broker identity before this conversion.
+ url.searchParams.set("symbol",symbol.replace(/^po\./,""));url.searchParams.set("tf",tf);url.searchParams.set("limit","180");
  const response=await otcRequest(url,apiKey);
  if(response.status===401||response.status===403)throw new Error("OTCFeed rejected the API key. Check that it is active.");
  if(response.status===429)throw new Error("OTCFeed request limit reached. Wait before trying again.");
@@ -35,7 +36,8 @@ async function getPocketOptionCandles(interval,symbol,apiKey){
  if(!Array.isArray(payload.candles))throw new Error(payload.error||"OTCFeed did not return candles for this pair.");
  const returnedSymbol=String(payload.symbol||"");
  const expectedSymbol=symbol.replace(/^po\\./,"");
- if(returnedSymbol&&returnedSymbol!==symbol&&returnedSymbol!==expectedSymbol)throw new Error("OTCFeed returned "+returnedSymbol+" instead of the selected Pocket Option pair "+symbol+".");
+ if(returnedSymbol&&returnedSymbol!==expectedSymbol&&returnedSymbol!==symbol.replace(/^po\./,""))throw new Error("OTCFeed returned "+returnedSymbol+" instead of the selected Pocket Option pair "+symbol+".");
+ if(payload.broker&&payload.broker!=="pocketoption")throw new Error("OTCFeed returned data from "+payload.broker+" instead of Pocket Option. No signal generated.");
  const rows=payload.candles.filter(c=>c.complete===true&&[c.open,c.high,c.low,c.close,c.time].every(v=>Number.isFinite(Number(v)))).map(c=>({time:Number(c.time),open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)})).sort((x,y)=>x.time-y.time);
  const unique=rows.filter((c,i)=>i===0||c.time!==rows[i-1].time);
  const latestBlock=[];for(let i=unique.length-1;i>=0;i--){if(latestBlock.length&&unique[i+1].time-unique[i].time!==seconds)break;latestBlock.unshift(unique[i]);}
