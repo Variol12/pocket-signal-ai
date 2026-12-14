@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS signals (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ symbol TEXT NOT NULL,
+ interval TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('CALL','PUT','WAIT')),
+ score INTEGER NOT NULL,
+ price REAL,
+ reasons TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_signals_created ON signals(created_at DESC);
