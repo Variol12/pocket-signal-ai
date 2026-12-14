@@ -12,13 +12,11 @@ A personal signal dashboard for Pocket Option OTC pairs. It uses OTCFeed's read-
 The pair must be selected in this dashboard to match the pair you have open in Pocket Option. It cannot automatically read the selection inside your broker account.
 
 ## OTCFeed setup
-Create or sign in to your OTCFeed account and copy your API key. In Cloudflare, open the `pocket-signal-ai` Worker → Settings → Variables and Secrets → Add secret:
-- Name: `OTCFEED_API_KEY`
-- Value: your OTCFeed API key
+The Worker can use OTCFeed's no-key evaluation access automatically. The documented limits are the latest 3 days of data and 60 requests per minute per IP. If an `OTCFEED_API_KEY` secret is already configured in Cloudflare, the Worker tries it first and falls back to the no-key route if the key is rejected.
 
-Never paste the key into the website, GitHub files, or a public message.
+Never paste API keys into the website, GitHub files, or a public message.
 
-OTCFeed documents a free tier with 3 days of history and 60 requests per minute. Its symbols endpoint identifies Pocket Option instruments separately (symbols beginning with `po.`); its candles endpoint supplies completed-candle flags. Check its current limits and service status before relying on it.
+The symbols endpoint identifies Pocket Option instruments separately (symbols beginning with `po.`). The Worker loads that catalogue and requests completed candles for the selected Pocket Option pair. Check OTCFeed's current limits and service status before relying on it.
 
 ## Cloudflare
 - Worker: `pocket-signal-ai`
