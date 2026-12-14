@@ -1,65 +1,96 @@
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
-const VALID_INTERVALS=new Set(["1min","5min","15min"]);
-const SYMBOLS_URL="https://biquote.io/api/active";
-async function getMarketSymbols(){
- const response=await fetch(SYMBOLS_URL,{headers:{"accept":"application/json"},cf:{cacheTtl:15,cacheEverything:true}});
- if(!response.ok)throw new Error("Live market symbol service unavailable (HTTP "+response.status+").");
- const payload=await response.json();
- const rows=Array.isArray(payload)?payload:(Array.isArray(payload.symbols)?payload.symbols:[]);
- const symbols=rows.filter(s=>s&&typeof s.name==="string"&&(!s.type||s.type==="Forex"||s.type==="Commodity")).map(s=>({symbol:s.name,name:s.description||s.name,live:true}));
- if(!symbols.length)throw new Error("No live forex pairs are currently available.");
- return symbols;
+const PROVIDER="https://biquote.io";
+const TIMEFRAMES={"1min":{api:"1m",seconds:60,label:"1 minute"},"5min":{api:"5m",seconds:300,label:"5 minutes"},"15min":{api:"15m",seconds:900,label:"15 minutes"}};
+
+async function providerJson(path){
+  const response=await fetch(PROVIDER+path,{headers:{accept:"application/json"},signal:AbortSignal.timeout(12000)});
+  const body=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(body.message||body.error||"Market data provider returned HTTP "+response.status+".");
+  return body;
 }
-async function getMarketCandles(interval,symbol){
- const seconds=interval==="1min"?60:interval==="5min"?300:900;
- const tf=interval==="1min"?"1m":interval==="5min"?"5m":"15m";
- if(!/^[A-Z0-9._-]{3,24}$/.test(symbol))throw new Error("Invalid market symbol.");
- const url="https://biquote.io/api/"+encodeURIComponent(symbol)+"/ohlc?interval="+tf+"&limit=180";
- const response=await fetch(url,{headers:{"accept":"application/json"},cf:{cacheTtl:0,cacheEverything:false}});
- if(!response.ok)throw new Error("Live market candles unavailable (HTTP "+response.status+").");
- const payload=await response.json();
- if(!Array.isArray(payload.bars))throw new Error("Market provider returned no candle data.");
- const rows=payload.bars.filter(b=>b.isOpen!==true&&[b.open,b.high,b.low,b.close].every(v=>Number.isFinite(Number(v)))&&Number.isFinite(Date.parse(b.openTime))).map(b=>({time:Math.floor(Date.parse(b.openTime)/1000),open:Number(b.open),high:Number(b.high),low:Number(b.low),close:Number(b.close)})).sort((a,b)=>a.time-b.time);
- const unique=rows.filter((c,i)=>i===0||c.time!==rows[i-1].time);
- const latestBlock=[];for(let i=unique.length-1;i>=0;i--){if(latestBlock.length&&unique[i+1].time-unique[i].time!==seconds)break;latestBlock.unshift(unique[i]);}
- if(latestBlock.length<40)throw new Error("Only "+latestBlock.length+" completed consecutive candles are available for "+symbol+". At least 40 are required.");
- const last=latestBlock[latestBlock.length-1],age=Date.now()/1000-(last.time+seconds);
- if(age>seconds*2.5||age< -seconds)throw new Error("The newest completed candle is stale ("+Math.round(age)+" seconds old). No signal generated.");
- return {candles:latestBlock,name:symbol};
+async function loadSymbols(){
+  const rows=await providerJson("/api/active");
+  if(!Array.isArray(rows))throw new Error("The market provider returned an invalid symbol list.");
+  const symbols=rows.filter(x=>x&&typeof x.name==="string"&&["forex","commodity"].includes(String(x.type||"forex").toLowerCase()))
+    .map(x=>({symbol:x.name,name:x.description||x.name,type:x.type||"Forex"}))
+    .sort((a,b)=>a.name.localeCompare(b.name));
+  if(!symbols.length)throw new Error("No forex or commodity pairs are available right now.");
+  return symbols;
 }
-function ema(values,period){const k=2/(period+1);let value=values[0];return values.map((x,i)=>{value=i===0?x:x*k+value*(1-k);return value;});}
-function rsi(values,period=14){let gain=0,loss=0;for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gain+=Math.max(0,d);loss+=Math.max(0,-d);}let avgGain=gain/period,avgLoss=loss/period;for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(0,d))/period;avgLoss=(avgLoss*(period-1)+Math.max(0,-d))/period;}return avgLoss===0?100:100-100/(1+avgGain/avgLoss);}
-function makeSignal(candles,symbolName){
- const closes=candles.map(c=>c.close),e9=ema(closes,9),e21=ema(closes,21),e12=ema(closes,12),e26=ema(closes,26);
- const macd=e12.map((v,i)=>v-e26[i]),signal=ema(macd,9),hist=macd.map((v,i)=>v-signal[i]),last=candles.at(-1),prev=candles.at(-2),rv=rsi(closes);
- let up=0,down=0;
- if(e9.at(-1)>e21.at(-1))up+=2;else down+=2;
- if(last.close>e9.at(-1))up++;else down++;
- if(hist.at(-1)>0&&hist.at(-1)>=hist.at(-2))up+=2;else if(hist.at(-1)<0&&hist.at(-1)<=hist.at(-2))down+=2;
- if(rv>=52&&rv<70)up++;else if(rv<=48&&rv>30)down++;
- if(last.close>last.open&&last.close>prev.close)up++;else if(last.close<last.open&&last.close<prev.close)down++;
- const action=up>=down?"UP":"DOWN";
- return {action,interval:null,symbol:symbolName,source:"Live forex market candles via biquote",candleTime:new Date(last.time*1000).toISOString(),generatedAt:new Date().toISOString()};
+function ema(values,period){
+  const k=2/(period+1);let current=values[0];
+  return values.map((v,i)=>{current=i===0?v:v*k+current*(1-k);return current;});
 }
-const INDEX="<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"theme-color\" content=\"#080d18\"><title>Pocket Signal AI</title><link rel=\"stylesheet\" href=\"/styles.css\"></head>\n<body><div class=\"shell\"><header><div class=\"brand\"><div class=\"logo\">PS</div><div><b>POCKET SIGNAL <span>AI</span></b><small>LIVE FOREX & CURRENCY SIGNALS</small></div></div><div class=\"status\"><i id=\"statusDot\"></i><span id=\"statusText\">Connecting…</span></div></header>\n<main><section class=\"intro\"><p class=\"eyebrow\">LIVE MARKET</p><h1><span id=\"selectedPair\">Loading pairs…</span> <em>LIVE</em></h1><p class=\"muted\">Independent live forex market data</p></section>\n<section class=\"panel controls\"><div class=\"field\"><label>CURRENCY / MARKET PAIR</label><select id=\"symbol\"><option value=\"\">Loading available pairs…</option></select></div><div class=\"field\"><label>TIMEFRAME</label><select id=\"interval\"><option value=\"1min\">1 minute</option><option value=\"5min\" selected>5 minutes</option><option value=\"15min\">15 minutes</option></select></div><button id=\"analyze\">GET SIGNAL</button></section>\n<section class=\"panel result\"><div class=\"result-top\"><div><p class=\"eyebrow\">YOUR SIGNAL</p><h2 id=\"signalPair\">Choose a pair</h2></div><span class=\"tag\" id=\"signalTag\">READY</span></div><div class=\"signal-main\"><div class=\"signal-word\" id=\"signalWord\">—</div><p class=\"muted\" id=\"signalSub\">Choose your currency pair, then tap Get Signal.</p></div><p class=\"timestamp\" id=\"timestamp\">No signal yet</p></section>\n<section class=\"warning\"><b>Data source</b><p>Uses independent forex/CFD market data, not Pocket Option OTC quotes. Prices can differ from your broker. Signals are not guarantees; verify the pair and direction on your own chart.</p></section></main>\n<footer>LIVE MARKET DATA · UP / DOWN ONLY</footer></div><script src=\"/app.js\"></script></body></html>";
-const STYLES=":root{color-scheme:dark;--bg:#080d18;--panel:#101a2b;--line:#22314a;--text:#eef4ff;--muted:#91a1ba;--green:#35d6a0;--red:#ff647c;--blue:#7fa7ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#1c3155 0,transparent 40%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif}.shell{max-width:700px;margin:auto;padding:22px 18px}header,.brand,.status,.result-top,footer{display:flex;align-items:center;justify-content:space-between}header{padding:8px 0 22px;border-bottom:1px solid var(--line)}.brand{justify-content:flex-start;gap:11px}.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#70a1ff,#3456d7);display:grid;place-items:center;font-weight:900}.brand b{font-size:13px;letter-spacing:1.2px}.brand b span{color:#79a4ff}.brand small,.eyebrow,.field label{display:block;color:var(--muted);font-size:10px;letter-spacing:1.3px;margin-top:4px}.status{gap:7px;color:var(--muted);font-size:11px}.status i{width:8px;height:8px;border-radius:50%;background:#e9bd68}main{padding-top:32px}.intro{margin-bottom:24px}.eyebrow{color:var(--blue);font-weight:800}.intro h1{font-size:clamp(34px,8vw,52px);line-height:1.05;margin:9px 0}.intro h1 em{font-style:normal;color:#81a8ff}.muted{color:var(--muted);font-size:13px}.panel{background:linear-gradient(145deg,rgba(18,30,49,.97),rgba(12,20,34,.97));border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:16px}.controls{display:flex;align-items:end;gap:14px}.field{flex:1}.field label{margin:0 0 8px}select{width:100%;padding:14px;border:1px solid #30415e;border-radius:10px;background:#0b1423;color:var(--text);font-size:14px}button{min-height:47px;border:0;border-radius:10px;background:#5b85f5;color:white;font-weight:850;padding:13px 22px;cursor:pointer;font-size:12px}button:disabled{opacity:.5;cursor:wait}.result{margin-top:18px}.result-top h2{margin:6px 0 0;font-size:18px}.tag{border:1px solid var(--line);border-radius:30px;padding:8px 11px;font-size:10px;color:#9eb8ef;white-space:nowrap}.signal-main{padding:30px 0 22px;border-bottom:1px solid var(--line);text-align:center}.signal-word{font-size:clamp(68px,18vw,110px);font-weight:950;letter-spacing:-4px;line-height:1.1}.signal-word.up{color:var(--green)}.signal-word.down{color:var(--red)}.signal-main .muted{margin:10px 0 0;font-size:14px}.timestamp{font-size:11px;color:var(--muted);margin:15px 0 0}.warning{border:1px solid #66532d;background:#2a2316;border-radius:12px;padding:15px;color:#e8d7ad;font-size:11px;line-height:1.6}.warning p{margin:7px 0 0}footer{justify-content:center;color:#63748e;font-size:9px;letter-spacing:1.2px;padding:18px}@media(max-width:520px){.shell{padding:15px 12px}.panel{padding:16px}.controls{display:grid;grid-template-columns:1fr}.controls button{width:100%}.status{font-size:10px}}";
-const APP="const $=id=>document.getElementById(id);\nfunction setStatus(ok,message){$(\"statusDot\").style.background=ok?\"#35d6a0\":\"#ff647c\";$(\"statusText\").textContent=message;}\nasync function api(path){const response=await fetch(path,{cache:\"no-store\"});const data=await response.json();if(!response.ok)throw new Error(data.error||\"Request failed\");return data;}\nfunction selectedLabel(){const select=$(\"symbol\");return select.selectedOptions[0]?.textContent||\"Choose a pair\";}\nfunction updatePair(){const label=selectedLabel();$(\"selectedPair\").textContent=label.replace(/\\s*\\(OTC\\)$/i,\"\");$(\"signalPair\").textContent=label;}\nasync function loadPairs(){try{const data=await api(\"/api/symbols\");const select=$(\"symbol\");select.innerHTML=\"\";for(const item of data.symbols){const option=document.createElement(\"option\");option.value=item.symbol;option.textContent=item.name;select.appendChild(option);}if(!data.symbols.length)throw new Error(\"No live currency pairs are currently available.\");updatePair();select.addEventListener(\"change\",updatePair);setStatus(true,\"Live market pairs loaded\");}catch(error){$(\"symbol\").innerHTML=\"<option value=''>Pairs unavailable</option>\";setStatus(false,error.message);$(\"signalSub\").textContent=error.message;}}\nfunction render(data){$(\"signalWord\").textContent=data.action;$(\"signalWord\").className=\"signal-word \"+data.action.toLowerCase();$(\"signalTag\").textContent=\"SIGNAL READY\";$(\"signalSub\").textContent=data.action===\"UP\"?\"UPWARD direction\":\"DOWNWARD direction\";$(\"timestamp\").textContent=\"Completed candle: \"+new Date(data.candleTime).toLocaleString()+\" · \"+data.interval.replace(\"min\",\" minute\")+\" timeframe\";}\nasync function analyze(){const button=$(\"analyze\");const symbol=$(\"symbol\").value;if(!symbol){$(\"signalSub\").textContent=\"Choose an available currency pair first.\";return;}button.disabled=true;button.textContent=\"ANALYZING…\";$(\"signalWord\").textContent=\"…\";$(\"signalSub\").textContent=\"Reading completed live market candles.\";try{const params=new URLSearchParams({interval:$(\"interval\").value,symbol});const data=await api(\"/api/analyze?\"+params.toString());render(data);setStatus(true,\"Live market feed connected\");}catch(error){$(\"signalWord\").textContent=\"—\";$(\"signalWord\").className=\"signal-word\";$(\"signalTag\").textContent=\"NO SIGNAL\";$(\"signalSub\").textContent=error.message;$(\"timestamp\").textContent=\"No signal generated. Waiting for fresh completed candles.\";setStatus(false,\"Market feed unavailable\");}finally{button.disabled=false;button.textContent=\"GET SIGNAL\";}}\n$(\"analyze\").addEventListener(\"click\",analyze);loadPairs().then(()=>{if($(\"#symbol\").value)analyze();});setInterval(()=>{if(document.visibilityState===\"visible\"&&$(\"#symbol\").value)analyze();},60000);";
-export default {async fetch(request,env){
- const url=new URL(request.url);
- if(request.method==="OPTIONS")return new Response(null,{headers:{"access-control-allow-origin":"*","access-control-allow-methods":"GET,OPTIONS","access-control-allow-headers":"content-type"}});
- try{
-  if(url.pathname==="/api/health")return json({ok:true,app:"Pocket Signal AI",database:!!env.DB,provider:"biquote",providerConfigured:true,apiKeyRequired:false,marketDataSource:"Independent live forex/CFD candles",registrationRequired:false});
-  if(url.pathname==="/api/symbols"&&request.method==="GET"){const symbols=await getMarketSymbols();return json({ok:true,symbols});}
-  if(url.pathname==="/api/analyze"&&request.method==="GET"){
-   const interval=url.searchParams.get("interval")||"1min";
-   const symbol=url.searchParams.get("symbol")||"";
-   if(!VALID_INTERVALS.has(interval))return json({error:"Choose 1, 5, or 15 minutes."},400);
-   if(!symbol)return json({error:"Choose a currency pair first."},400);
-   const market=await getMarketCandles(interval,symbol),result=makeSignal(market.candles,market.name);
-   return json({...result,interval,symbol});
+function calculateRsi(values,period=14){
+  let gains=0,losses=0;
+  for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gains+=Math.max(d,0);losses+=Math.max(-d,0);}
+  let avgGain=gains/period,avgLoss=losses/period;
+  for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];avgGain=(avgGain*(period-1)+Math.max(d,0))/period;avgLoss=(avgLoss*(period-1)+Math.max(-d,0))/period;}
+  if(avgLoss===0)return 100;
+  return 100-(100/(1+avgGain/avgLoss));
+}
+function buildSignal(candles,symbol,interval){
+  const closes=candles.map(c=>c.close);
+  const fast=ema(closes,9),slow=ema(closes,21),macdFast=ema(closes,12),macdSlow=ema(closes,26);
+  const macd=macdFast.map((v,i)=>v-macdSlow[i]),macdSignal=ema(macd,9);
+  const histogram=macd.map((v,i)=>v-macdSignal[i]);
+  const rsi=calculateRsi(closes),last=candles[candles.length-1],previous=candles[candles.length-2];
+  let up=0,down=0;
+  if(fast.at(-1)>slow.at(-1))up+=2;else down+=2;
+  if(last.close>fast.at(-1))up++;else down++;
+  if(histogram.at(-1)>0&&histogram.at(-1)>=histogram.at(-2))up+=2;
+  else if(histogram.at(-1)<0&&histogram.at(-1)<=histogram.at(-2))down+=2;
+  if(rsi>=52&&rsi<70)up++;else if(rsi<=48&&rsi>30)down++;
+  if(last.close>last.open&&last.close>previous.close)up++;
+  else if(last.close<last.open&&last.close<previous.close)down++;
+  const action=up===down?(last.close>=previous.close?"UP":"DOWN"):(up>down?"UP":"DOWN");
+  return {action,symbol,interval,candleTime:new Date(last.time*1000).toISOString(),generatedAt:new Date().toISOString(),dataSource:"Independent forex market feed"};
+}
+async function analyze(symbol,interval){
+  const tf=TIMEFRAMES[interval];
+  if(!tf)throw new Error("Select a valid timeframe.");
+  if(!/^[A-Za-z0-9._-]{3,24}$/.test(symbol))throw new Error("Select a valid market pair.");
+  const payload=await providerJson("/api/"+encodeURIComponent(symbol)+"/ohlc?interval="+tf.api+"&limit=180");
+  if(!Array.isArray(payload.bars))throw new Error("No candle data was returned for "+symbol+".");
+  const bars=payload.bars.filter(b=>b&&b.isOpen!==true)
+    .map(b=>({time:Date.parse(b.openTime)/1000,open:Number(b.open),high:Number(b.high),low:Number(b.low),close:Number(b.close)}))
+    .filter(b=>Number.isFinite(b.time)&&[b.open,b.high,b.low,b.close].every(Number.isFinite))
+    .sort((a,b)=>a.time-b.time);
+  const candles=bars.filter((b,i)=>i===0||b.time!==bars[i-1].time);
+  const contiguous=[];
+  for(let i=candles.length-1;i>=0;i--){
+    if(contiguous.length&&candles[i+1].time-candles[i].time!==tf.seconds)break;
+    contiguous.unshift(candles[i]);
   }
-  if(url.pathname==="/styles.css")return new Response(STYLES,{headers:{"content-type":"text/css; charset=utf-8"}});
-  if(url.pathname==="/app.js")return new Response(APP,{headers:{"content-type":"application/javascript; charset=utf-8"}});
-  return new Response(INDEX,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-cache"}});
- }catch(error){return json({error:error.message||"Unexpected server error."},502);}
+  if(contiguous.length<40)throw new Error("Not enough completed candles for "+symbol+". Only "+contiguous.length+" consecutive candles are available; 40 are required.");
+  const newest=contiguous[contiguous.length-1],age=Date.now()/1000-(newest.time+tf.seconds);
+  if(age>tf.seconds*2.5||age< -tf.seconds)throw new Error("The latest completed candle is not fresh. No signal was generated.");
+  return buildSignal(contiguous,symbol,interval);
+}
+const HTML=`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#080d18"><title>Pocket Signal AI</title><style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111c2e;--line:#263650;--muted:#91a1ba;--blue:#82a9ff;--green:#35d6a0;--red:#ff647c}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -20%,#20365d,transparent 45%),var(--bg);color:#eef4ff;font-family:system-ui,-apple-system,Segoe UI,sans-serif}.wrap{max-width:680px;margin:auto;padding:20px 16px}header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding:8px 0 20px}.brand{display:flex;align-items:center;gap:11px}.logo{width:43px;height:43px;border-radius:13px;background:linear-gradient(135deg,#79a6ff,#3e5ed7);display:grid;place-items:center;font-weight:900}.brand b{font-size:13px;letter-spacing:1px}.brand small{display:block;color:var(--muted);font-size:9px;letter-spacing:1px;margin-top:4px}.status{font-size:11px;color:var(--muted)}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d8a84e;margin-right:6px}main{padding-top:30px}.eyebrow{font-size:10px;letter-spacing:1.5px;color:var(--blue);font-weight:800}.hero h1{font-size:clamp(34px,8vw,50px);margin:8px 0;line-height:1.05}.hero p,.sub{color:var(--muted);font-size:13px}.panel{background:linear-gradient(145deg,#142139,#0e1727);border:1px solid var(--line);border-radius:16px;padding:19px;margin:18px 0}.controls{display:grid;grid-template-columns:1fr 1fr;gap:14px}.field label{display:block;color:var(--muted);font-size:10px;letter-spacing:1px;margin-bottom:8px}select{width:100%;padding:14px 12px;border-radius:10px;border:1px solid #344765;background:#0a1424;color:#fff;font-size:14px}button{width:100%;grid-column:1/-1;border:0;border-radius:10px;background:#5c86f6;color:white;font-weight:850;letter-spacing:.5px;padding:16px;cursor:pointer}button:disabled{opacity:.55}.result-head{display:flex;align-items:center;justify-content:space-between}.result-head h2{font-size:17px;margin:5px 0}.tag{font-size:10px;border:1px solid var(--line);border-radius:20px;padding:7px 10px;color:#b5c7e7}.signal{text-align:center;padding:28px 0 20px;border-bottom:1px solid var(--line);font-size:clamp(74px,20vw,108px);font-weight:950;letter-spacing:-4px}.up{color:var(--green)}.down{color:var(--red)}.signal-sub{text-align:center;color:var(--muted);font-size:13px;margin-top:12px}.time{font-size:11px;color:var(--muted);margin:14px 0 0}.notice{font-size:11px;line-height:1.6;color:#e8d7ad;background:#2a2316;border:1px solid #66532d;border-radius:12px;padding:14px}.notice p{margin:6px 0 0}footer{text-align:center;color:#65758f;font-size:9px;letter-spacing:1px;padding:16px}@media(max-width:460px){.wrap{padding:14px 12px}.panel{padding:15px}.controls{grid-template-columns:1fr}}
+</style></head><body><div class="wrap"><header><div class="brand"><div class="logo">PS</div><div><b>POCKET SIGNAL AI</b><small>LIVE MARKET DIRECTION</small></div></div><div class="status"><i class="dot" id="dot"></i><span id="status">Connecting</span></div></header><main><section class="hero"><div class="eyebrow">MARKET SIGNAL</div><h1 id="pairTitle">Loading markets…</h1><p>Choose a pair and timeframe. The bot returns UP or DOWN only.</p></section><section class="panel controls"><div class="field"><label>MARKET PAIR</label><select id="pair"><option>Loading…</option></select></div><div class="field"><label>TIMEFRAME</label><select id="timeframe"><option value="1min">1 minute</option><option value="5min" selected>5 minutes</option><option value="15min">15 minutes</option></select></div><button id="go">GET SIGNAL</button></section><section class="panel"><div class="result-head"><div><div class="eyebrow">LATEST RESULT</div><h2 id="resultPair">Waiting for pair</h2></div><span class="tag" id="tag">READY</span></div><div class="signal" id="signal">—</div><div class="signal-sub" id="message">The next signal will appear here.</div><p class="time" id="time">No signal generated yet</p></section><section class="notice"><b>Important market-data limitation</b><p>This uses independent forex/CFD candles, not Pocket Option's private chart or OTC prices. The broker's prices may differ. Signals are not guaranteed and do not place trades.</p></section></main><footer>UP / DOWN SIGNALS · AUTOMATIC REFRESH WHILE OPEN</footer></div><script src="/app.js"></script></body></html>`;
+const APP=`const el=id=>document.getElementById(id);
+function status(ok,msg){el("dot").style.background=ok?"#35d6a0":"#ff647c";el("status").textContent=msg;}
+async function get(path){const r=await fetch(path,{cache:"no-store"});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Request failed");return d;}
+function pairChanged(){el("pairTitle").textContent=el("pair").selectedOptions[0]?.textContent||"Choose a pair";el("resultPair").textContent=el("pair").selectedOptions[0]?.textContent||"Waiting for pair";}
+async function loadPairs(){const data=await get("/api/symbols");const select=el("pair");select.innerHTML="";for(const item of data.symbols){const opt=document.createElement("option");opt.value=item.symbol;opt.textContent=item.name;select.appendChild(opt);}const preferred=[...select.options].find(o=>o.value==="EURUSD");if(preferred)select.value=preferred.value;select.addEventListener("change",pairChanged);pairChanged();status(true,"Markets ready");}
+async function runSignal(){const pair=el("pair").value;if(!pair)return;const button=el("go");button.disabled=true;button.textContent="ANALYZING…";el("signal").textContent="…";el("signal").className="signal";el("tag").textContent="WORKING";el("message").textContent="Checking completed market candles.";try{const q=new URLSearchParams({symbol:pair,interval:el("timeframe").value});const d=await get("/api/analyze?"+q);el("signal").textContent=d.action;el("signal").className="signal "+d.action.toLowerCase();el("tag").textContent="SIGNAL READY";el("message").textContent=d.action==="UP"?"UPWARD direction":"DOWNWARD direction";el("time").textContent="Last completed candle: "+new Date(d.candleTime).toLocaleString();status(true,"Live feed connected");}catch(e){el("signal").textContent="—";el("tag").textContent="NO SIGNAL";el("message").textContent=e.message;el("time").textContent="Waiting for fresh market data.";status(false,"Feed unavailable");}finally{button.disabled=false;button.textContent="GET SIGNAL";}}
+el("go").addEventListener("click",runSignal);
+loadPairs().then(()=>runSignal()).catch(e=>{status(false,"Feed unavailable");el("pairTitle").textContent="Markets unavailable";el("message").textContent=e.message;el("tag").textContent="OFFLINE";});
+setInterval(()=>{if(document.visibilityState==="visible"&&el("pair").value)runSignal();},60000);`;
+export default {async fetch(request,env){
+  const url=new URL(request.url);
+  if(url.pathname==="/api/health")return json({ok:true,service:"Pocket Signal AI",provider:"biquote",apiKeyRequired:false,databaseBindingPresent:!!env.DB});
+  if(url.pathname==="/api/symbols"&&request.method==="GET"){
+    try{return json({ok:true,symbols:await loadSymbols()});}
+    catch(e){return json({error:e.message},502);}
+  }
+  if(url.pathname==="/api/analyze"&&request.method==="GET"){
+    try{const symbol=url.searchParams.get("symbol")||"";const interval=url.searchParams.get("interval")||"5min";return json(await analyze(symbol,interval));}
+    catch(e){return json({error:e.message},502);}
+  }
+  if(url.pathname==="/app.js")return new Response(APP,{headers:{"content-type":"application/javascript; charset=utf-8","cache-control":"no-cache"}});
+  return new Response(HTML,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-cache"}});
 }};
