@@ -1,31 +1,35 @@
 # Pocket Signal AI
 
-A minimal UP/DOWN signal dashboard deployed on Cloudflare Workers.
+A signals-only UP/DOWN dashboard deployed on Cloudflare Workers.
 
 ## Current build
-- Clean single-file Worker implementation in `src/worker.js`.
-- No OTCFeed integration and no user API key or account setup.
-- Loads available forex and commodity instruments from biquote's public read API.
+- BiQuote is the primary read-only market-data source.
+- Twelve Data is the automatic backup when the BiQuote request fails and the Cloudflare secret is configured.
+- No OTCFeed, OTCCharts or Quotex-feed dependency.
 - Supports 1-minute, 5-minute and 15-minute completed candles.
-- Uses EMA, MACD histogram, RSI and candle momentum to choose UP or DOWN.
-- Rejects stale data and insufficient candle history instead of fabricating a signal.
-- Loads a signal on page open and refreshes every 60 seconds while the page remains visible.
-- Mobile-first interface; no trading or broker login automation.
+- Uses EMA, MACD histogram, RSI and candle momentum.
+- Rejects stale data and insufficient candle history instead of inventing a signal.
+- Refreshes automatically every five minutes while the dashboard is visible.
+- No broker login, account access, or automatic trade placement.
 
 ## API routes
-- `GET /api/health` — Worker health and configuration.
-- `GET /api/symbols` — currently available forex/commodity instruments.
-- `GET /api/analyze?symbol=EURUSD&interval=5min` — UP/DOWN signal.
+- `GET /api/health` — service health and whether the Twelve Data backup secret is configured.
+- `GET /api/symbols` — active forex/commodity instruments from BiQuote.
+- `GET /api/analyze?symbol=EURUSD&interval=5min` — UP/DOWN signal, with automatic Twelve Data fallback.
 - `GET /` — dashboard.
 
-## Market-data source and limitations
-Read-only public data source: [biquote API documentation](https://biquote.io/docs/). Its documented read endpoints require no API key:
+## Market-data limitations
+BiQuote provides independent forex/CFD data, not Pocket Option's private chart or OTC prices. Twelve Data is also an independent market-data provider. Neither source guarantees that its candles match Pocket Option's broker feed. Signals are technical indicators, not guarantees of profitable trades.
+
+BiQuote read endpoints are public and do not require an API key:
 - `GET https://biquote.io/api/active`
 - `GET https://biquote.io/api/{symbol}/ohlc?interval=1m&limit=180`
 
-**This is not Pocket Option's private chart feed and does not provide Pocket Option OTC candles.** It uses independent forex/CFD market data, which can differ from broker prices. The app cannot read a selected pair from a Pocket Option session or place trades. A signal is a technical indicator, not a guarantee of outcome.
+Twelve Data backup uses:
+- `GET https://api.twelvedata.com/time_series`
+- The key is stored as a Cloudflare Worker secret named `TWELVEDATA_API_KEY`; it is never sent to the browser.
 
 ## Cloudflare
 - Worker: `pocket-signal-ai`
-- D1 binding: `DB` (existing database preserved; the signal engine does not write to it).
-- No paid market-data API key configured or required by this build.
+- D1 binding: `DB` (preserved; signal engine currently does not write to it).
+- Secret: `TWELVEDATA_API_KEY`.
