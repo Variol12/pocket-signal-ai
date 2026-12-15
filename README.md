@@ -1,31 +1,41 @@
 # Pocket Signal AI
 
-A minimal UP/DOWN signal dashboard deployed on Cloudflare Workers.
+Mobile-first dual-source forex market-analysis dashboard with a local performance journal. Signals only: no broker login, no order placement, and no account scraping.
 
 ## Current build
-- Clean single-file Worker implementation in `src/worker.js`.
-- No OTCFeed integration and no user API key or account setup.
-- Loads available forex and commodity instruments from biquote's public read API.
-- Supports 1-minute, 5-minute and 15-minute completed candles.
-- Uses EMA, MACD histogram, RSI and candle momentum to choose UP or DOWN.
-- Rejects stale data and insufficient candle history instead of fabricating a signal.
-- Loads a signal on page open and refreshes every 60 seconds while the page remains visible.
-- Mobile-first interface; no trading or broker login automation.
+- BiQuote is the primary read-only forex OHLC source (no key required).
+- Twelve Data is the independent confirmation source (free API key required).
+- Both sources must return at least 40 fresh completed candles, have time-aligned candles, and agree on direction before the app displays UP or DOWN. Otherwise it displays WAIT.
+- Timeframes: 1 minute, 5 minutes and 15 minutes.
+- Indicators: EMA 9/21, RSI 14, MACD histogram and candle momentum.
+- Signal strength is indicator agreement, not a probability of winning.
+- Daily objective tracker: $4, based on the initial $20 reference balance.
+- Journal stop reminders: +$4 daily objective, -$1 daily loss threshold, or two consecutive recorded losses.
+- The performance journal is stored in this browser's local storage. Actual trade P/L must be entered manually because the app cannot read a broker account.
+- No Martingale, no automatic execution, and no OTCFeed/OTCharts dependency.
 
 ## API routes
-- `GET /api/health` — Worker health and configuration.
-- `GET /api/symbols` — currently available forex/commodity instruments.
-- `GET /api/analyze?symbol=EURUSD&interval=5min` — UP/DOWN signal.
-- `GET /` — dashboard.
+- `GET /api/health` — provider configuration and connection status.
+- `GET /api/symbols` — active forex symbols from BiQuote.
+- `GET /api/analyze?symbol=EURUSD&interval=5min` — two-source consensus result.
+- `GET /` — dashboard served from `public/`.
 
-## Market-data source and limitations
-Read-only public data source: [biquote API documentation](https://biquote.io/docs/). Its documented read endpoints require no API key:
-- `GET https://biquote.io/api/active`
-- `GET https://biquote.io/api/{symbol}/ohlc?interval=1m&limit=180`
+## Configure the second source
+Create a free Twelve Data API key, then add it as a Cloudflare Worker secret named `TWELVEDATA_API_KEY`.
 
-**This is not Pocket Option's private chart feed and does not provide Pocket Option OTC candles.** It uses independent forex/CFD market data, which can differ from broker prices. The app cannot read a selected pair from a Pocket Option session or place trades. A signal is a technical indicator, not a guarantee of outcome.
+Cloudflare Dashboard:
+1. Open the `pocket-signal-ai` Worker.
+2. Open Settings → Variables and Secrets.
+3. Add a Secret named `TWELVEDATA_API_KEY` and paste the API key.
+4. Save and redeploy the Worker.
 
-## Cloudflare
-- Worker: `pocket-signal-ai`
-- D1 binding: `DB` (existing database preserved; the signal engine does not write to it).
-- No paid market-data API key configured or required by this build.
+Until the secret is configured, the app intentionally displays WAIT rather than presenting a single-source signal as a confirmed two-source signal.
+
+## Market-data limitations
+BiQuote and Twelve Data are independent market-data providers. Neither is Pocket Option's private chart feed, neither supplies Pocket Option OTC candles, and their candles/prices may differ from a broker's quotes. The dashboard does not connect to Pocket Option, read its selected pair, or place trades. Do not treat its output as an instruction to trade binary options.
+
+## Daily journal safeguards
+The $4 daily objective is an aspiration, not a forecast or guaranteed return. A 20% daily return on a $20 balance is highly aggressive. The $1 loss threshold and consecutive-loss rule are local journal reminders only; they cannot block activity on any broker or prevent losses. Never chase the target or increase risk to reach it.
+
+## Deploy
+The Worker uses the existing `wrangler.toml` and static assets in `public/`. The existing D1 binding is preserved and is not required by the local journal.
