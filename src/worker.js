@@ -1,24 +1,39 @@
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});
-const BASE="https://biquote.io";
-const FRAMES={"1min":{bi:"1m",td:"1min",seconds:60},"5min":{bi:"5m",td:"5min",seconds:300},"15min":{bi:"15m",td:"15min",seconds:900}};
-async function readJson(url){const r=await fetch(url,{headers:{accept:"application/json"},signal:AbortSignal.timeout(12000)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.message||d.error||"Provider HTTP "+r.status);return d;}
-async function symbols(){const rows=await readJson(BASE+"/api/active");if(!Array.isArray(rows))throw new Error("Invalid market catalogue.");return rows.filter(x=>x&&String(x.type||"").toLowerCase()==="forex").map(x=>({symbol:x.name,name:x.description||x.name})).sort((a,b)=>a.name.localeCompare(b.name));}
-function parseBars(rows,provider,seconds){const bars=rows.map(b=>{const t=provider==="biquote"?Date.parse(b.openTime):Date.parse(String(b.datetime).replace(" ","T")+"Z");return {time:t/1000,open:Number(b.open),high:Number(b.high),low:Number(b.low),close:Number(b.close),openFlag:provider==="biquote"&&b.isOpen===true};}).filter(b=>Number.isFinite(b.time)&&[b.open,b.high,b.low,b.close].every(Number.isFinite)&&!b.openFlag).sort((a,b)=>a.time-b.time);const unique=bars.filter((b,i)=>i===0||b.time!==bars[i-1].time);const out=[];for(let i=unique.length-1;i>=0;i--){if(out.length&&unique[i+1].time-unique[i].time!==seconds)break;out.unshift(unique[i]);}return out;}
-async function biquoteCandles(symbol,frame){const d=await readJson(BASE+"/api/"+encodeURIComponent(symbol)+"/ohlc?interval="+frame.bi+"&limit=180");if(!Array.isArray(d.bars))throw new Error("BiQuote returned no candles.");return parseBars(d.bars,"biquote",frame.seconds);}
-async function twelveCandles(symbol,frame,env){if(!env.TWELVEDATA_API_KEY)throw new Error("Second source is not configured. Add the free TWELVEDATA_API_KEY Cloudflare secret to enable two-source confirmation.");const pair=symbol.slice(0,3)+"/"+symbol.slice(3);const url="https://api.twelvedata.com/time_series?symbol="+encodeURIComponent(pair)+"&interval="+frame.td+"&outputsize=180&timezone=UTC&apikey="+encodeURIComponent(env.TWELVEDATA_API_KEY);const d=await readJson(url);if(!Array.isArray(d.values))throw new Error(d.message||d.status||"Twelve Data returned no candles.");return parseBars(d.values,"twelvedata",frame.seconds);}
-function ema(v,p){const k=2/(p+1);let x=v[0];return v.map((n,i)=>(x=i===0?n:n*k+x*(1-k)));}
-function rsi(v,p=14){let g=0,l=0;for(let i=1;i<=p;i++){const d=v[i]-v[i-1];g+=Math.max(d,0);l+=Math.max(-d,0);}let ag=g/p,al=l/p;for(let i=p+1;i<v.length;i++){const d=v[i]-v[i-1];ag=(ag*(p-1)+Math.max(d,0))/p;al=(al*(p-1)+Math.max(-d,0))/p;}return al===0?100:100-100/(1+ag/al);}
-function inspect(c,symbol,source,seconds){if(c.length<40)throw new Error(source+": only "+c.length+" consecutive completed candles; 40 required.");const last=c.at(-1),age=Date.now()/1000-(last.time+seconds);const closes=c.map(x=>x.close),e9=ema(closes,9),e21=ema(closes,21),m12=ema(closes,12),m26=ema(closes,26),mac=m12.map((x,i)=>x-m26[i]),sig=ema(mac,9),hist=mac.map((x,i)=>x-sig[i]),rv=rsi(closes);const prev=c.at(-2);let up=0,down=0;
+const FRAMES={"1min":60,"5min":300,"15min":900};
+async function otcCandles(frame,env){
+  if(!env.OTCHARTS_API_KEY)throw new Error("OTCharts key is not configured. Add OTCHARTS_API_KEY as a Cloudflare Worker secret.");
+  const url="https://otcharts.com/v1/candles?venue=otc&symbol=EURUSD_otc&tf="+frame+"&limit=180";
+  const response=await fetch(url,{headers:{Authorization:"Bearer "+env.OTCHARTS_API_KEY,Accept:"application/json"},signal:AbortSignal.timeout(12000)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||data.message||"OTCharts HTTP "+response.status);
+  if(!Array.isArray(data.candles))throw new Error("OTCharts returned no candle list.");
+  if(data.open===false)throw new Error("EUR/USD OTC is currently marked closed by the data feed.");
+  if(data.gaps?.runs>0||data.gaps?.missingBars>0)throw new Error("OTC candle history contains gaps. No signal will be generated.");
+  const now=Date.now()/1000;
+  // Pocket Option OTC candle timestamps use UTC+2. Normalize to UTC before freshness checks.
+  const bars=data.candles.map(c=>({time:Number(c.time)-7200,open:Number(c.open),high:Number(c.high),low:Number(c.low),close:Number(c.close)}))
+    .filter(c=>Number.isFinite(c.time)&&[c.open,c.high,c.low,c.close].every(Number.isFinite))
+    .sort((a,b)=>a.time-b.time);
+  const unique=bars.filter((c,i)=>i===0||c.time!==bars[i-1].time);
+  const completed=unique.filter(c=>c.time+frame<=now+1);
+  if(completed.length<40)throw new Error("Only "+completed.length+" completed OTC candles are available; 40 are required.");
+  const last=completed.at(-1),age=now-(last.time+frame);
+  if(age>frame*2.5||age< -1)throw new Error("Latest EUR/USD OTC candle is stale or its timestamp is unexpected.");
+  for(let i=1;i<completed.length;i++)if(completed[i].time-completed[i-1].time!==frame)throw new Error("OTC candles are not consecutive. No signal will be generated.");
+  return {bars:completed,feedSymbol:data.symbol||"EURUSD_otc",ageSeconds:Math.max(0,Math.round(age)),count:completed.length};
+}
+function ema(values,period){const k=2/(period+1);let v=values[0];return values.map((n,i)=>(v=i===0?n:n*k+v*(1-k)));}
+function rsi(values,period=14){let gain=0,loss=0;for(let i=1;i<=period;i++){const d=values[i]-values[i-1];gain+=Math.max(d,0);loss+=Math.max(-d,0);}let ag=gain/period,al=loss/period;for(let i=period+1;i<values.length;i++){const d=values[i]-values[i-1];ag=(ag*(period-1)+Math.max(d,0))/period;al=(al*(period-1)+Math.max(-d,0))/period;}return al===0?100:100-100/(1+ag/al);}
+function analyze(bars){const closes=bars.map(x=>x.close),last=bars.at(-1),prev=bars.at(-2),e9=ema(closes,9),e21=ema(closes,21),m12=ema(closes,12),m26=ema(closes,26),mac=m12.map((v,i)=>v-m26[i]),sig=ema(mac,9),hist=mac.map((v,i)=>v-sig[i]),rv=rsi(closes);let up=0,down=0;
 if(e9.at(-1)>e21.at(-1))up+=2;else if(e9.at(-1)<e21.at(-1))down+=2;
 if(last.close>e9.at(-1))up++;else if(last.close<e9.at(-1))down++;
 if(hist.at(-1)>0&&hist.at(-1)>hist.at(-2))up+=2;else if(hist.at(-1)<0&&hist.at(-1)<hist.at(-2))down+=2;
 if(rv>=52&&rv<70)up++;else if(rv<=48&&rv>30)down++;
 if(last.close>last.open&&last.close>prev.close)up++;else if(last.close<last.open&&last.close<prev.close)down++;
-const total=up+down,strength=total?Math.round(Math.max(up,down)/total*100):50;
-const raw=up===down||strength<60?"WAIT":up>down?"UP":"DOWN";
-if(age>seconds*2.5||age< -seconds)throw new Error(source+": latest candle is stale.");
-return {source,action:raw,indicatorAgreement:strength,bullishPoints:up,bearishPoints:down,rsi:Number(rv.toFixed(1)),trend:e9.at(-1)>e21.at(-1)?"Bullish":e9.at(-1)<e21.at(-1)?"Bearish":"Neutral",macd:hist.at(-1)>0?"Positive":"Negative",candleTime:new Date(last.time*1000).toISOString(),close:last.close};}
-export default {async fetch(request,env){const u=new URL(request.url);if(u.pathname==="/api/health")return json({ok:true,service:"Pocket Signal AI",primary:"BiQuote",secondary:"Twelve Data",secondaryConfigured:!!env.TWELVEDATA_API_KEY,brokerConnected:false,autoTrading:false});
-if(u.pathname==="/api/symbols"){try{return json({ok:true,symbols:await symbols()});}catch(e){return json({error:e.message},502);}}
-if(u.pathname==="/api/analyze"){try{const symbol=u.searchParams.get("symbol")||"EURUSD",interval=u.searchParams.get("interval")||"5min",f=FRAMES[interval];if(!f)throw new Error("Choose a valid timeframe.");if(!/^[A-Z]{6}$/.test(symbol))throw new Error("Invalid forex pair.");const [a,b]=await Promise.allSettled([biquoteCandles(symbol,f),twelveCandles(symbol,f,env)]);const result={symbol,interval,generatedAt:new Date().toISOString(),action:"WAIT",dataSources:[],reason:"Both independent feeds must agree before a directional signal is shown.",brokerConnected:false,autoTrading:false};if(a.status==="fulfilled"&&a.value.length>=40){result.primary=inspect(a.value,symbol,"BiQuote",f.seconds);result.dataSources.push("BiQuote");}else result.primaryError=a.reason?.message||"Primary feed unavailable.";if(b.status==="fulfilled"&&b.value.length>=40){result.secondary=inspect(b.value,symbol,"Twelve Data",f.seconds);result.dataSources.push("Twelve Data");}else result.secondaryError=b.reason?.message||"Secondary feed unavailable.";if(result.primary&&result.secondary){const t1=Date.parse(result.primary.candleTime),t2=Date.parse(result.secondary.candleTime);if(Math.abs(t1-t2)>f.seconds*2)result.reason="Feed candles are not time-aligned. No signal.";else if(result.primary.action!=="WAIT"&&result.primary.action===result.secondary.action){result.action=result.primary.action;result.reason="Both feeds agree and each has at least 60% indicator agreement."; }else result.reason="The feeds disagree or indicator agreement is weak. Wait.";result.indicatorAgreement=Math.min(result.primary.indicatorAgreement,result.secondary.indicatorAgreement);}else result.reason=result.secondaryError||result.primaryError||"Waiting for both sources.";return json(result);}catch(e){return json({action:"WAIT",error:e.message},400);}}
+const total=up+down,agreement=total?Math.round(Math.max(up,down)/total*100):50;
+return {action:up===down||agreement<65?"WAIT":up>down?"UP":"DOWN",indicatorAgreement:agreement,bullishPoints:up,bearishPoints:down,rsi:Number(rv.toFixed(1)),trend:e9.at(-1)>e21.at(-1)?"Bullish":e9.at(-1)<e21.at(-1)?"Bearish":"Neutral",macd:hist.at(-1)>0?"Positive":"Negative",close:last.close,candleTime:new Date(last.time*1000).toISOString()};}
+export default {async fetch(request,env){const u=new URL(request.url);
+if(u.pathname==="/api/health")return json({ok:true,service:"Pocket Signal AI",provider:"OTCharts Pocket Option OTC",symbol:"EURUSD_otc",apiKeyConfigured:!!env.OTCHARTS_API_KEY,brokerAccountConnected:false,autoTrading:false});
+if(u.pathname==="/api/symbols")return json({ok:true,symbols:[{symbol:"EURUSD_otc",name:"EUR/USD OTC · Pocket Option"}]});
+if(u.pathname==="/api/analyze"){try{const interval=u.searchParams.get("interval")||"5min",frame=FRAMES[interval];if(!frame)throw new Error("Choose a valid timeframe.");const result=await otcCandles(frame,env),technical=analyze(result.bars);return json({symbol:"EURUSD_otc",pair:"EUR/USD OTC",interval,generatedAt:new Date().toISOString(),action:technical.action,reason:technical.action==="WAIT"?"Indicator agreement is weak. Wait for a clearer setup.":"Signal based on the latest completed Pocket Option OTC candles. This is not a win-probability estimate.",feed:"OTCharts · Pocket Option OTC",brokerAccountConnected:false,autoTrading:false,candleCount:result.count,ageSeconds:result.ageSeconds,primary:technical,dataSources:["OTCharts Pocket Option OTC"]});}catch(e){return json({action:"WAIT",error:e.message,reason:"No reliable OTC data; no signal."},400);}}
 if(env.ASSETS)return env.ASSETS.fetch(request);return json({error:"Dashboard assets unavailable."},404);}};
