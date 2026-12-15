@@ -184,7 +184,7 @@ async function runSignal(){
 el("go").addEventListener("click",runSignal);
 loadPairs().then(()=>runSignal()).catch(e=>{status(false,"Feed unavailable");el("pairTitle").textContent="Markets unavailable";el("message").textContent=e.message;el("tag").textContent="OFFLINE";});
 renderJournal();
-setInterval(()=>{if(document.visibilityState==="visible"&&el("pair").value)runSignal();},300000);;
+setInterval(()=>{if(document.visibilityState==="visible"&&el("pair").value)runSignal();},300000);`;
 export default {async fetch(request,env){
   const url=new URL(request.url);
   if(url.pathname==="/api/health")return json({ok:true,service:"Pocket Signal AI",provider:"biquote",apiKeyRequired:false,twelveDataBackupConfigured:!!env.TWELVEDATA_API_KEY,primaryProvider:"BiQuote",backupProvider:"Twelve Data",databaseBindingPresent:!!env.DB});
